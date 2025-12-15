@@ -1,0 +1,231 @@
+library(Seurat)
+library(data.table)
+library(scCustomize)
+library(dplyr)
+######load data
+mat <- fread("~/data/Manno_MouseBrain_2021/exprMatrix.tsv.gz")
+meta <- read.table("~/data/Manno_MouseBrain_2021/meta.tsv", header=T, sep="\t", as.is=T, row.names=1)
+genes = mat[,1][[1]]
+genes.ann = data.frame("ENS_ID" = gsub("\\|.*", "", genes), "GeneID" = gsub(".+[|]", "", genes))
+
+# Initialize a new vector to store modified names
+modified_names <- genes.ann$GeneID
+# Initialize a named vector to keep track of duplicate counts
+duplicate_counts <- setNames(rep(0, length(unique(genes.ann$GeneID))), unique(genes.ann$GeneID))
+# Loop through the names
+for (i in seq_along(genes.ann$GeneID)) {
+  name <- genes.ann$GeneID[i]
+  if (duplicate_counts[name] > 0) {
+    # Append the count to the name
+    modified_names[i] <- paste0(name, ".", duplicate_counts[name])
+  }
+  duplicate_counts[name] <- duplicate_counts[name] + 1
+}
+# Replace the original ID vector with the modified names
+genes.ann$ID <- modified_names
+#check if everything is not duplicated
+table(duplicated(modified_names))
+
+genes = genes.ann$ID
+mat = data.frame(mat[,-1], row.names=genes)
+####modify the rownames to match with the barcode name
+row.names(meta) = paste0("X", gsub(":", ".", row.names(meta)))
+
+gbm <- CreateSeuratObject(counts = mat, project = "Manno_MouseBrain_2021", meta.data=meta)
+
+saveRDS(gbm, "seuratObject.rds")
+
+#######QC and Clustering
+library(patchwork)
+library(Seurat)
+library(scCustomize)
+library(ggplot2)
+setwd("~/mouseMGE_Iling/")
+
+####Normalize data
+gbm.forebrain <- NormalizeData(gbm.forebrain, normalization.method = "LogNormalize", scale.factor = 10000)
+
+####Feature selection
+gbm.forebrain <- FindVariableFeatures(gbm.forebrain, selection.method = "vst", nfeatures = 2000)
+top10 <- head(VariableFeatures(gbm.forebrain), 10)
+
+plot1 <- VariableFeaturePlot(gbm.forebrain)
+plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE)
+
+dir.create("./Plots")
+pdf("./Plots/top10VarableGenes.pdf", 30, 15)
+plot1 + plot2
+dev.off()
+
+####sacle data
+all.genes <- rownames(gbm.forebrain)
+gbm.forebrain <- ScaleData(gbm.forebrain, features = all.genes)
+
+####dimention reduction
+gbm.forebrain <- FindNeighbors(gbm.forebrain, dims = 1:47)
+gbm.forebrain <- FindClusters(gbm.forebrain, resolution = 0.5)
+gbm.forebrain <- RunUMAP(gbm.forebrain, dims = 1:47)
+
+pdf("./Plots/UMAP_dim47_reso0.5.pdf", 10, 10)
+DimPlot(gbm.forebrain, reduction = "umap")
+DimPlot_scCustom(gbm.forebrain, reduction = "umap")
+DimPlot(gbm.forebrain, reduction = "umap", group.by = "Age")
+DimPlot_scCustom(gbm.forebrain, reduction = "umap", group.by = "Age")
+DimPlot(gbm.forebrain, reduction = "umap", group.by = "Tissue")
+DimPlot_scCustom(gbm.forebrain, reduction = "umap", group.by = "Tissue")
+DimPlot(gbm.forebrain, reduction = "umap", group.by = "Class")
+DimPlot_scCustom(gbm.forebrain, reduction = "umap", group.by = "Class")
+dev.off()
+
+saveRDS(gbm.forebrain, "gbm.forebrain.rds")
+
+pdf("Plots/GEgenes.pdf", 16, 12)
+FeaturePlot_scCustom(gbm, features = c("Sp8","Dlx2","Pax6","Lhx2","Nkx2-1","Lhx6","Nr2f2","Ascl1","Prox1","Nr2f1"), pt.size = 0.1)
+dev.off()
+
+---------------------------------------------------------------------------------------------------------------------------------
+# Packages
+library(Seurat)
+library(ggplot2)
+library(ggrepel)
+library(gridExtra)
+library(dplyr)
+# Load data
+s <- readRDS(paste0(data.dir,'mHIF01.rds'))
+s
+head(s,2)
+
+
+####### DE for Volcano plots ####### 
+table(s$condition)
+Idents(s) <- 'condition'
+DotPlot(object = s, features = c("Bnip3", "Vegfa", "Epo", "Adm"))+ 
+  coord_flip()+xlab('')+ylab('')+theme(axis.text.x = element_text(angle = 90, hjust = 1))
+ggsave(paste0('/c4/home/juanmoriano/P_I-Ling/Plt_selected_genes-HIF.pdf'), width = 12, height = 6, units = 'in', dpi = 300)
+
+
+HvsWT.markers <- FindMarkers(object = s, ident.1 = "H", 
+                                group.by = 'condition',
+                                ident.2 = "WT",
+                                test.use = 'wilcox')
+
+VvsWT.markers <- FindMarkers(object = s, ident.1 = "V", 
+                                group.by = 'condition',
+                                ident.2 = "WT",
+                                test.use = 'wilcox')
+# Save results
+write.csv(HvsWT.markers, file = paste0(data.dir, 'HvsWT.markers.csv'), row.names = TRUE)
+write.csv(VvsWT.markers, file = paste0(data.dir, 'VvsWT.markers.csv'), row.names = TRUE)
+
+# Plot as volcano
+VvsWT.markers$gene_name <- rownames(VvsWT.markers)
+HvsWT.markers$gene_name <- rownames(HvsWT.markers)
+
+## Highlight specific genes in each volcano
+
+### H vs WT
+HvsWT.markers$diffexpressed <- "NO" 
+HvsWT.markers$diffexpressed[HvsWT.markers$avg_log2FC < 0 & HvsWT.markers$p_val_adj < 0.01] <- "DOWN" 
+HvsWT.markers$diffexpressed[HvsWT.markers$avg_log2FC > 0 & HvsWT.markers$p_val_adj < 0.01] <- "UP" 
+
+HvsWT.markers$delabel <- NA
+HvsWT.markers$gene_symbol <- rownames(HvsWT.markers)
+
+highlight_genes <- c("Bnip3", "Vegfa", "Epo", "Adm")
+HvsWT.markers$delabel[HvsWT.markers$gene_symbol %in% highlight_genes & HvsWT.markers$diffexpressed != "NO"] <- 
+  HvsWT.markers$gene_symbol[HvsWT.markers$gene_symbol %in% highlight_genes & HvsWT.markers$diffexpressed != "NO"]
+
+p <- ggplot(data=HvsWT.markers, aes(x=avg_log2FC, y=-log10(p_val_adj), col=diffexpressed, label=delabel)) + 
+  geom_point() + 
+  theme_classic() +
+  scale_color_manual(values=c("NO" = "#CAC1BF", "DOWN" = "#747BEA", "UP" = "#EE512F")) + ggtitle('H vs WT') +
+  #geom_text_repel(size = 3, color = "black") + 
+  geom_label_repel(size = 3, color = "black", box.padding = 0.5, point.padding = 0.5, segment.color = "grey50") + 
+  NoLegend()
+
+p
+
+### V vs WT
+VvsWT.markers$diffexpressed <- "NO" 
+VvsWT.markers$diffexpressed[VvsWT.markers$avg_log2FC < 0 & VvsWT.markers$p_val_adj < 0.01] <- "DOWN" 
+VvsWT.markers$diffexpressed[VvsWT.markers$avg_log2FC > 0 & VvsWT.markers$p_val_adj < 0.01] <- "UP" 
+
+VvsWT.markers$delabel <- NA
+VvsWT.markers$gene_symbol <- rownames(VvsWT.markers)
+
+highlight_genes <- c("Bnip3", "Vegfa", "Epo", "Adm")
+VvsWT.markers$delabel[VvsWT.markers$gene_symbol %in% highlight_genes & VvsWT.markers$diffexpressed != "NO"] <- 
+  VvsWT.markers$gene_symbol[VvsWT.markers$gene_symbol %in% highlight_genes & VvsWT.markers$diffexpressed != "NO"]
+
+p1 <- ggplot(data=VvsWT.markers, aes(x=avg_log2FC, y=-log10(p_val_adj), col=diffexpressed, label=delabel)) + 
+  geom_point(size = 0.5) + 
+  theme_classic() +
+  scale_color_manual(values=c("NO" = "#CAC1BF", "DOWN" = "#747BEA", "UP" = "#EE512F")) + ggtitle('V vs WT') +
+  #geom_text_repel(size = 5, color = "black") + 
+  geom_label_repel(size = 3, color = "black", box.padding = 0.5, point.padding = 0.5, segment.color = "grey50") + 
+  NoLegend()
+
+p1
+_________________________________________________________________________________________________________________________
+# Load data
+s <- readRDS(paste0(data.dir,'mHIF01.rds'))
+s
+head(s,2)
+
+
+library(tidyr)
+
+# Load data
+s <- readRDS(paste0(data.dir,'mHIF01.rds'))
+s
+head(s,2)
+
+data <- FetchData(s, vars = c(c('Bnip3', 'Vegfa', "Epo", "Adm", 'Hif1a'), "condition")) %>%
+  pivot_longer(cols = all_of(c('Bnip3', 'Vegfa', 'Hif1a')), names_to = "Genes", values_to = "Expression")
+
+summary_data <- data %>%
+  group_by(condition, Genes) %>%
+  summarize(mean_expression = mean(Expression, na.rm = TRUE),
+            sd_expression = sd(Expression, na.rm = TRUE),
+            .groups = 'drop')
+
+ggplot(summary_data, aes(x = condition, y = mean_expression, color = Genes, group = Genes)) + 
+  geom_line(size = 1)  +
+  labs(title = "",
+       x = "",
+       y = "Mean Expression") +
+  theme_minimal() +
+  scale_color_brewer(palette = "Set1")
+  scale_fill_brewer(palette = "Set1")
+
+
+
+
+# Line plot across time
+mouse <- readRDS(paste0(data.dir,'gbm.forebrain.rds'))
+mouse
+Idents(mouse) <- 'Age'
+mouse$Age <- factor(mouse$Age, levels = c("e9.0", "e10.0", "e11.0", "e12.0", "e13.0", "e13.5", "e14.5", "e15.5"))
+data <- FetchData(mouse, vars = c(c('Hif1a', 'Nkx2-1', 'Lhx6', 'Sp8',
+                                'Ascl1', 'Gsx2', 'Nr2f2', 'Prox1',
+                                'Dlx2', 'Pax6', 'Lhx2'), "Age")) %>%
+  pivot_longer(cols = all_of(c('Hif1a', 'Nkx2-1', 'Lhx6', 'Sp8',
+                               'Ascl1', 'Gsx2', 'Nr2f2', 'Prox1',
+                               'Dlx2', 'Pax6', 'Lhx2')), names_to = "Genes", values_to = "Expression")
+
+summary_data <- data %>%
+  group_by(Age, Genes) %>%
+  summarize(mean_expression = mean(Expression, na.rm = TRUE),
+            sd_expression = sd(Expression, na.rm = TRUE),
+            .groups = 'drop')
+
+ggplot(summary_data, aes(x = Age, y = mean_expression, color = Genes, group = Genes)) + 
+  geom_line(size = 1)  +
+  labs(title = "",
+       x = "",
+       y = "Mean Expression") +
+  theme_minimal() +
+  scale_color_brewer(palette = "Paired") +  
+  scale_fill_brewer(palette = "Paired") + theme_classic()
+
+
